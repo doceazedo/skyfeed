@@ -13,6 +13,51 @@ pub struct FeedRequest {
     pub cursor: Option<String>,
     pub feed: String,
     pub limit: Option<u8>,
+    pub user_did: Option<Did>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Interaction {
+    pub item: Uri,
+    pub event: InteractionEvent,
+    pub feed_context: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InteractionEvent {
+    RequestLess,
+    RequestMore,
+    ClickthroughItem,
+    ClickthroughAuthor,
+    ClickthroughReposter,
+    ClickthroughEmbed,
+    InteractionSeen,
+    InteractionLike,
+    InteractionRepost,
+    InteractionReply,
+    InteractionQuote,
+    InteractionShare,
+    Unknown(String),
+}
+
+impl InteractionEvent {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "app.bsky.feed.defs#requestLess" => InteractionEvent::RequestLess,
+            "app.bsky.feed.defs#requestMore" => InteractionEvent::RequestMore,
+            "app.bsky.feed.defs#clickthroughItem" => InteractionEvent::ClickthroughItem,
+            "app.bsky.feed.defs#clickthroughAuthor" => InteractionEvent::ClickthroughAuthor,
+            "app.bsky.feed.defs#clickthroughReposter" => InteractionEvent::ClickthroughReposter,
+            "app.bsky.feed.defs#clickthroughEmbed" => InteractionEvent::ClickthroughEmbed,
+            "app.bsky.feed.defs#interactionSeen" => InteractionEvent::InteractionSeen,
+            "app.bsky.feed.defs#interactionLike" => InteractionEvent::InteractionLike,
+            "app.bsky.feed.defs#interactionRepost" => InteractionEvent::InteractionRepost,
+            "app.bsky.feed.defs#interactionReply" => InteractionEvent::InteractionReply,
+            "app.bsky.feed.defs#interactionQuote" => InteractionEvent::InteractionQuote,
+            "app.bsky.feed.defs#interactionShare" => InteractionEvent::InteractionShare,
+            other => InteractionEvent::Unknown(other.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

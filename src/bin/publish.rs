@@ -40,6 +40,10 @@ struct Args {
     /// For example, the `my.domain.name` in `https://my.domain.name`
     #[arg(long)]
     hostname: String,
+
+    /// Accept user feedback interactions (show less/more like this)
+    #[arg(long, default_value = "false")]
+    accepts_interactions: bool,
 }
 
 pub const XRPC_HOST: &str = "https://bsky.social";
@@ -108,7 +112,11 @@ async fn main() {
             InputData {
                 collection: Nsid::new("app.bsky.feed.generator".to_owned()).unwrap(),
                 record: RecordData {
-                    accepts_interactions: None,
+                    accepts_interactions: if args.accepts_interactions {
+                        Some(true)
+                    } else {
+                        None
+                    },
                     #[allow(unreachable_code)]
                     avatar: avatar.map(|a| a.blob.clone()),
                     content_mode: None,

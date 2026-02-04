@@ -12,13 +12,45 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use warp::Filter;
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::Deserialize;
+
 use crate::config::Config;
 use crate::firehose::{FirehoseConnector, FirehoseEvent};
-use crate::models::FeedRequest;
+use crate::models::{Did, FeedRequest, Interaction, InteractionEvent};
 use crate::utility_models::{DidDocument, Service};
 use crate::{FeedResult, Post, Uri};
 
 const FIREHOSE_ENDPOINT: &str = "bsky.network";
+
+#[derive(Debug, Deserialize)]
+struct SendInteractionsBody {
+    interactions: Vec<InteractionData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InteractionData {
+    item: String,
+    event: String,
+    #[serde(rename = "feedContext")]
+    feed_context: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JwtPayload {
+    iss: String,
+}
+
+fn extract_did_from_auth_header(auth_header: &str) -> Option<Did> {
+    let token = auth_header.strip_prefix("Bearer ")?;
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let payload_bytes = URL_SAFE_NO_PAD.decode(parts[1]).ok()?;
+    let payload: JwtPayload = serde_json::from_slice(&payload_bytes).ok()?;
+    Some(Did(payload.iss))
+}
 
 /// A feed handler is responsible for
 /// - Storing and managing firehose input.
@@ -36,6 +68,11 @@ pub trait FeedHandler {
     ) -> impl std::future::Future<Output = ()> + Send;
     fn delete_like(&mut self, like_uri: Uri) -> impl Future<Output = ()> + Send;
     fn serve_feed(&self, request: FeedRequest) -> impl Future<Output = FeedResult> + Send;
+    fn handle_interactions(
+        &self,
+        user_did: Did,
+        interactions: Vec<Interaction>,
+    ) -> impl Future<Output = ()> + Send;
 }
 
 /// Starts the feed generator server & connects to the firehose.
@@ -75,14 +112,30 @@ pub async fn start(
         .and(warp::path("app.bsky.feed.getFeedSkeleton"))
         .and(warp::get())
         .and(warp::query::<FeedSkeletonParameters>())
+        .and(warp::header::optional::<String>("authorization"))
         .and_then({
             let feed_handler = feed_handler.clone();
-            move |query: FeedSkeletonParameters| {
-                get_feed_skeleton(query.into(), feed_handler.clone())
+            move |query: FeedSkeletonParameters, auth_header: Option<String>| {
+                get_feed_skeleton(query.into(), auth_header, feed_handler.clone())
             }
         });
 
-    let api = did_json.or(describe_feed_generator).or(get_feed_skeleton);
+    let send_interactions = warp::path("xrpc")
+        .and(warp::path("app.bsky.feed.sendInteractions"))
+        .and(warp::post())
+        .and(warp::header::<String>("authorization"))
+        .and(warp::body::json::<SendInteractionsBody>())
+        .and_then({
+            let feed_handler = feed_handler.clone();
+            move |auth_header: String, body: SendInteractionsBody| {
+                send_interactions(auth_header, body, feed_handler.clone())
+            }
+        });
+
+    let api = did_json
+        .or(describe_feed_generator)
+        .or(get_feed_skeleton)
+        .or(send_interactions);
 
     info!("Serving feed on {:?}", address);
 
@@ -191,8 +244,10 @@ async fn describe_feed_generator(
 
 async fn get_feed_skeleton(
     query: FeedSkeletonQuery,
+    auth_header: Option<String>,
     feed_handler: Arc<Mutex<impl FeedHandler + Send>>,
 ) -> Result<impl warp::Reply, warp::Rejection> {
+    let user_did = auth_header.and_then(|h| extract_did_from_auth_header(&h));
     let skeleton = feed_handler
         .lock()
         .await
@@ -200,6 +255,7 @@ async fn get_feed_skeleton(
             cursor: query.cursor.clone(),
             limit: query.limit.map(|l| l.into()),
             feed: query.feed.split("/").last().unwrap_or("").to_string(),
+            user_did,
         })
         .await;
     Ok::<warp::reply::Json, warp::Rejection>(warp::reply::json(&FeedSkeleton {
@@ -217,4 +273,38 @@ async fn get_feed_skeleton(
             .collect(),
         req_id: None,
     }))
+}
+
+async fn send_interactions(
+    auth_header: String,
+    body: SendInteractionsBody,
+    feed_handler: Arc<Mutex<impl FeedHandler + Send>>,
+) -> Result<impl warp::Reply, warp::Rejection> {
+    let Some(user_did) = extract_did_from_auth_header(&auth_header) else {
+        return Ok(warp::reply::with_status(
+            warp::reply::json(&serde_json::json!({"error": "Invalid authorization"})),
+            warp::http::StatusCode::UNAUTHORIZED,
+        ));
+    };
+
+    let interactions: Vec<Interaction> = body
+        .interactions
+        .into_iter()
+        .map(|i| Interaction {
+            item: Uri(i.item),
+            event: InteractionEvent::from_str(&i.event),
+            feed_context: i.feed_context,
+        })
+        .collect();
+
+    feed_handler
+        .lock()
+        .await
+        .handle_interactions(user_did, interactions)
+        .await;
+
+    Ok(warp::reply::with_status(
+        warp::reply::json(&serde_json::json!({})),
+        warp::http::StatusCode::OK,
+    ))
 }
